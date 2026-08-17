@@ -1,0 +1,90 @@
+{
+  "_README": [
+    "TEMPLATE for a corpus case's expectation file. Copy into a case directory beside",
+    "the case's source fixture, delete this _README block, and delete any key you are",
+    "not actually asserting — an unused key reads as a considered budget when it isn't.",
+    "",
+    "Re-derive the supported keys before relying on this list; the evaluator's docstring",
+    "is authoritative:",
+    "    rg -n 'def evaluate_migration' -A 40 backend/migration/evaluation.py",
+    "",
+    "TWO THINGS TO KNOW ABOUT SCORING",
+    "1. The score is the FRACTION OF DECLARED CHECKS THAT PASSED, not a weighted rubric.",
+    "   So a case with one loose check scores 1.0 as easily as a case with ten tight ones.",
+    "   Tight checks are the whole value; a case that cannot fail is decoration.",
+    "2. WARNINGS COUNT. A live run was penalised from 1.0 to 0.84 by non-blocking",
+    "   findings alone, six of them one false positive repeated per model, and the harness",
+    "   could not see any of it until warnings became scoreable. Budget them.",
+    "",
+    "TOKEN CHECKS ARE COMMENT-MASKED. Prose in a generated comment used to satisfy or",
+    "fail token checks — three forbidden tokens once appeared only inside explanatory",
+    "comments. The evaluator masks comments before scanning, so assert against real code."
+  ],
+
+  "description": "One line: which construct this case pins, and why it is worth a case.",
+
+  "required_tokens": [
+    "ColumnA",
+    "SomeFilterValue"
+  ],
+  "_required_tokens": "Each must appear somewhere in the generated output (columns, filters, expressions).",
+
+  "required_sources": [
+    "source('raw', 'my_table')"
+  ],
+  "_required_sources": [
+    "SUBSTRING check, so use the full rendered reference rather than a bare name.",
+    "That is what pins schema resolution rather than a name that happens to match:",
+    "a qualified name resolved by a file-path regex once kept the qualifier and threw",
+    "the object away, so every model pointed at a relation named after its schema."
+  ],
+
+  "forbidden_tokens": [
+    "applymap",
+    "autonumber"
+  ],
+  "_forbidden_tokens": [
+    "None may appear — typically an untranslated source function.",
+    "These are word-boundary anchored, so they are UNRELIABLE for punctuated strings.",
+    "To assert a wrong *rendered form*, put the right form in required_sources instead."
+  ],
+
+  "max_validator_errors": 0,
+  "_max_validator_errors": "Error-level findings allowed. 0 is the default and the goal.",
+
+  "max_validator_warnings": 0,
+  "_max_validator_warnings": [
+    "Warning-level findings allowed. Unbounded if omitted — so omitting it is a choice,",
+    "not a neutral default. Setting it to 0 alongside errors=0 is the strongest pin",
+    "available and is what makes a case catch new false-positive checks."
+  ],
+
+  "forbidden_codes": [
+    "MISSING_PLAN_MODEL"
+  ],
+  "_forbidden_codes": "Codes that must NOT fire at ANY level. Name the ones that already did.",
+
+  "expected_codes": [
+    "INLINE_DATA_DUPLICATED"
+  ],
+  "_expected_codes": [
+    "Codes this fixture is KNOWN to contain. Each must fire (so the case also proves the",
+    "check still works), and each is then excluded from the error and warning budgets.",
+    "Use this instead of loosening a budget — a raised budget hides everything, an",
+    "expected_code hides exactly one thing and asserts its presence."
+  ],
+
+  "_note": [
+    "THE STRONGEST CASE SHAPE, worth having at least one of per pair:",
+    "add an output fixture holding REAL generated output, verbatim, contract header",
+    "included, and score it as-is with errors=0 AND warnings=0 plus forbidden_codes.",
+    "",
+    "Why: without it every case is rendered by the deterministic path, so the corpus can",
+    "only ever see the shapes this engine emits itself. A frozen real-output case means",
+    "any new check that fires on idiomatic generated output fails THIS CASE instead of",
+    "silently costing score in production.",
+    "",
+    "FINALLY: write this case's name into the baseline. Cases absent from the baseline are",
+    "reported as new and NEVER fail the gate — until you add it, this file is decoration."
+  ]
+}
