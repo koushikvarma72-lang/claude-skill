@@ -15,6 +15,8 @@ your report should note the drift.
 - [6. The validator: three kinds of pass](#6-the-validator-three-kinds-of-pass)
 - [7. How severity actually reaches the repair loop](#7-how-severity-actually-reaches-the-repair-loop)
 - [8. Things that have no dialect parameter at all](#8-things-that-have-no-dialect-parameter-at-all)
+- [9. The five artifact families](#9-the-five-artifact-families)
+- [10. The exposure layer — routes, frontend, persistence](#10-the-exposure-layer--routes-frontend-persistence)
 
 ---
 
@@ -81,6 +83,17 @@ rather than trusting this list.
 **nothing outside `backend/sources/` imported either of them.** The `qvf_source` docstring
 says so itself: *"It changes nothing about /api/upload; it just packages the same inputs the
 route already derives."*
+
+There is a second implementer, and it does not change the picture: it is labelled in its own
+header as a spike that nothing in the running app imports. So the contract has **zero wired
+implementers**, not one. Telling someone to "implement `MigrationSource`" without also naming
+the route to rewire adds a third.
+
+The contract is also **narrower than its consumers**. The dashboard and semantic paths need
+visualizations, sheets, master measures, master dimensions, associations and variables — the
+dashboard generator reads them from the stored extraction blob because the contract has no
+fields for them — and the reconciliation oracle payload travels out-of-band the same way. So
+"conforms to the contract" and "can feed the engine's consumers" are different claims.
 
 What the request really dispatches on:
 
@@ -254,3 +267,85 @@ already deleted for this reason and a comment records it; the remainder are a li
 because a new source whose tables happen to share those names will have another customer's
 repair logic applied to it. Grep the finalize path for suspiciously specific identifiers
 before you trust its output for a new pair.
+
+## 9. The five artifact families
+
+The single most common scoping error is treating "destination" as one thing. It is five, and
+only the first is on the main convert request:
+
+| Family | Lives in | On `/api/regenerate`? |
+|---|---|---|
+| Model bodies (SQL or code) | `backend/migration/sql_generation.py` | **yes** |
+| Project scaffolding (project file, connection profile, sources, schema) | `backend/integrations/dbt_*_routes.py` | no — download / local-runner routes |
+| Semantic / metric layer | `backend/migration/semantic_layer.py` | no |
+| Dashboards | `backend/integrations/aibi_dashboard_generator.py` + `dashboard_routes.py` | no — own route family under one platform's prefix |
+| Reconciliation / oracle reports | `reload_reconciliation.py`, `reload_verification.py` | no |
+
+```bash
+rg -ln "dbt_project|profiles\.yml|METRICS LANGUAGE|lakeview|WIDGET_SPEC" backend/
+rg -n "register_[a-z_]*routes\(" backend/app.py
+```
+
+Three things to know before planning a destination:
+
+- **Scaffolding exists** — this surprises people, because it lives in `integrations/` rather
+  than `migration/`. It is partly parameterised (there is a quote-character argument) and partly
+  not (a literal project name, a one-platform connection profile). There are **three** schema-file
+  generators and only one has a production caller; extend that one.
+- **The dashboard family is a whole subsystem**, bound to one platform's dashboard API and widget
+  schema, with its own translator, chart map, join planner, spec emitter and API client. Its
+  quality signal is a counted coverage summary plus a large fidelity test suite — **no score, and
+  nothing in `evals/` or the deploy gate.**
+- **One expression translator, two consumers.** The semantic layer deliberately reuses the
+  dashboard path's translator, and says in its own comments that a second copy would drift. Route
+  a new target through it.
+
+## 10. The exposure layer — routes, frontend, persistence
+
+Backend-complete is not shipped, and the repo proves it: several dialects are fully registered,
+strategy-backed and covered by the distinctness harness, and **no user can select any of them.**
+
+**Frontend.** One shared component holds a source→allowed-targets map, label maps for both ends,
+and a target→dialect map; routing is a hand-written ladder rather than table-driven, and the
+client store keeps its own separate allowlist. **And that is not the only list** — audits of this
+repo have turned up on the order of twenty independent hardcoded target lists, including a second
+target dropdown in a different view that omits targets the first one offers. None of them derive
+from the backend registry, so they drift silently and independently.
+
+```bash
+rg -n "MIGRATION_PATHS|DEST_LABELS|DEST_DIALECT|SOURCE_LABELS" frontend/src
+rg -n "includes\(_storedDialect\)|qvf_dialect" frontend/src
+# then sweep wider — there will be more than the shared component
+rg -n "databricks.*snowflake|snowflake.*databricks" frontend/src backend/ --type-add 'js:*.js' -tjs -tpy
+```
+
+Two conventions worth knowing. A source whose target list is empty renders **disabled with a
+"coming soon" suffix** — the honest way to land a partially-finished pair. And the real fix for
+the drift is to **derive every list from the registry and add a test that fails when they
+diverge**; adding your target to twenty lists by hand guarantees the twenty-first is missed.
+
+**The dialect sweeps iterate literal tuples, not the registry.** Several cross-dialect tests and
+harnesses loop over a hardcoded target list, so registering a new dialect does **not** enrol it in
+its own coverage. Check before assuming you are tested:
+
+```bash
+rg -n "for dialect in \(|TARGETS = \(" tests/ evals/
+```
+
+Same class of bug as the frontend lists, same fix: iterate the registry.
+
+**Routes.** The house pattern is `register_<thing>_routes(app, ...)` with keyword-only dependency
+injection, called from the app module. All three existing pairs follow it — it is the one
+genuinely shared convention across them, and worth following even when the rest of a pair forks.
+
+**Persistence needs no change, and must not be forked.** The extraction tables are JSON-blob
+shaped (`tables_json`, `associations_json`, `script_text`, `metadata_json`, `graph_json`,
+`regeneration_json`) with a format-tag column already present, and there is a real versioned
+migration runner keyed on the database's user-version pragma, plus an additive column helper. So
+a new source or target needs no schema work in the normal case. One existing pair nevertheless
+ships an entire second database file with re-declared tables and **no** migration runner — that
+is part of why it cannot report on itself.
+
+The dialect is **not persisted per session** at all: it arrives in each request body and is
+discarded, with the client as the only durable store. Per-route defaults disagree with each other
+and are unvalidated, so a destination-adder must audit every route that reads it.

@@ -31,17 +31,68 @@ explicitly when you plan work, because each stage has a different owner:
 | 1. Acquire & decode | `backend/extraction/`, `backend/sources/` | yes | no |
 | 2. Parse → `plan` | the source parser (`extract_sql_generation_plan` today) | yes | no |
 | 3. Plan → IR | `backend/migration/ir.py` | partly (field naming) | partly (rendered SQL is stored in the IR) |
-| 4. IR → artifact | `sql_generation.py`, `dialect_strategy.py`, contract renderers | no | yes |
+| 4. IR → artifact | `sql_generation.py`, `dialect_strategy.py`, contract renderers, and the emitters in `backend/integrations/` | no | yes |
 | 5. Validate → repair → score → gate | `validator.py`, `evaluation.py`, `evals/` | yes (source-coupled passes) | yes (dialect rules, compile gate) |
+| 6. Expose | `backend/app.py` routes, `register_*_routes`, `frontend/src` | yes | yes |
 
-A source touches 1, 2, and the source-coupled half of 5. A destination touches 4 and the
-dialect half of 5. **Both touch stage 3**, which is why the IR is where most arguments happen.
+A source touches 1, 2, the source-coupled half of 5, and 6. A destination touches 4, the
+dialect half of 5, and 6. **Both touch stage 3**, which is why the IR is where most arguments
+happen — and **stage 6 is the one people forget**, which is why the engine currently supports
+several targets no user can select.
+
+## Two kinds of destination, and you must say which you are building
+
+This is the distinction that decides the size of the job, and getting it wrong is how a
+"destination" ends up half-built:
+
+- **A dialect** — the engine emits SQL in the target's grammar. Snowflake is this and only
+  this: there is no Snowflake deploy route, no Snowflake execution path, no Snowflake
+  dashboard emitter anywhere in the repo. Work is a strategy subclass, a validator rule
+  table, prompt guidance, and the distinctness gate.
+- **A platform** — a dialect *plus* everything around it. The incumbent has connection
+  config and OAuth, warehouse execution, project scaffolding, a metric/semantic layer, a
+  dashboard generator, and its own route family. Adding "BigQuery SQL" and adding "Power BI
+  as a real destination" are different orders of work.
+
+State which one you are delivering in your first paragraph, then define done accordingly.
+"Add a destination" with no axis named is not a scoped task.
+
+## Five artifact families, and only one is on the main flow
+
+A destination does not produce one thing. Verify the current split with section 9 of the
+discovery script, but expect roughly:
+
+| Family | Reachable from the main convert request? |
+|---|---|
+| Model bodies (SQL / code) | **yes** — this is what `/api/regenerate` returns |
+| Project scaffolding (`dbt_project.yml`, `profiles.yml`, `sources.yml`, `schema.yml`) | no — separate download/runner routes |
+| Semantic / metric layer | no |
+| Dashboards | no — its own route family, under the incumbent platform's prefix |
+| Reconciliation / oracle reports | no |
+
+Two consequences the skill cannot state strongly enough. First, **"the gates are green" is a
+statement about model bodies only** — the dashboard path is not in `evals/` and not in the
+deploy gate, however many unit tests it has. Second, if your destination owes a family, that
+family is greenfield-shaped work with its own fidelity notion, not a flag on the SQL path.
 
 ## Phase 0 — discover before you believe anything
 
 Line numbers, function names and registry contents drift. This skill deliberately does not
 hardcode them into instructions you would follow blindly. Re-derive the seam map first and
-write it to a scratch file, then work from your map:
+work from your map, not from this document:
+
+```bash
+bash scripts/discover_seams.sh /path/to/repo > seam-map.txt
+```
+
+That prints twelve sections — source seam, upload dispatch, dialect registry and its
+bypasses, the plan contract, validator passes, dialect rule table, category markers, gates
+and what they actually block on, artifact families, the frontend's own target list, secret
+scrubbing, and reachability — each labelled with what an *empty* result means, because most
+of the findings here are absences. Read `references/pipeline-anatomy.md` next; it explains
+what the results mean and which are traps.
+
+If you would rather run the greps by hand, these are the load-bearing ones:
 
 ```bash
 # The source seam — is it load-bearing yet, or still declared-only?
@@ -60,19 +111,33 @@ rg -n "endswith\('\.|ALLOWED_EXTENSIONS|NON_SQL_DIALECTS|data\.get\('dialect'" b
 # The validator pass list (ground truth is the call list, not the docstring)
 rg -n "all_issues\.extend\(_pass" backend/migration/validator.py
 
-# The gates
-ls evals/ evals/corpus/ && cat evals/baseline.json
+# The gates, and what they actually block on
+ls evals/ evals/corpus/ && cat evals/baseline*.json
+rg -n "def evaluate_gate|THRESHOLD" backend/deploy_gate.py
+
+# The frontend's own list of sources and targets — the second definition of done
+rg -n "MIGRATION_PATHS|DEST_LABELS|DEST_DIALECT" frontend/src
 ```
 
-Then read `references/pipeline-anatomy.md`, which explains what each of those results
-*means* and which of them are traps. If any result contradicts that document, **trust the
-repo and say so in your report** — the document is a snapshot, the repo is the fact.
+If any result contradicts `references/pipeline-anatomy.md`, **trust the repo and say so in
+your report** — the document is a snapshot, the repo is the fact.
 
-## The four silent-green traps
+**Check git, not just the working tree.** "We built that" and "that is committed" are different
+claims, and this repo has had a target's whole strategy layer sitting uncommitted while everyone
+assumed it had shipped. When you find a feature present, confirm it is real for other people:
+
+```bash
+git status --short && git log --oneline -5
+git show HEAD:<the-file-you-just-read> | grep -ci "<the-feature>"
+```
+
+A zero there, against a working tree that clearly has the feature, is the finding.
+
+## The five silent-green traps
 
 This project's stated worst failure mode is *a partial answer that cannot be told from a
-complete one*. Extending the engine has four specific ways to produce exactly that. Check
-all four before you claim a pair works, and mention each explicitly in your final report
+complete one*. Extending the engine has five specific ways to produce exactly that. Check
+all five before you claim a pair works, and mention each explicitly in your final report
 even when it passes:
 
 **1. An unregistered target silently emits the wrong dialect.** `get_dialect()` never
@@ -110,7 +175,16 @@ entry falls through to `informational`, so a real error can sit in the output wi
 `blocking=0` and no repair attempted. This has recurred often enough that a test sweeps for
 it. Every new code you introduce needs its marker registered.
 
-The shape shared by all four: **the system reports success over work that did not happen.**
+**5. "All gates green" is a statement about model bodies only.** Whatever the deploy gate
+blocks on *is* what gated means. In the measured snapshot it reads `score`, `issues` and
+adversarial findings — so the dashboard path, the semantic layer, the project scaffolding and
+the reconciliation oracle are **unguarded**, however many unit tests they carry. Two specific
+consequences: the dashboard generator has a large fidelity test suite and a counted
+`mapped / skipped` summary but **no score and no entry in `evals/`**, and the reload oracle
+returns "no metadata" as `None` which nothing consumes. So do not report those families as
+verified on the strength of the gate ladder — name them separately, with their own evidence.
+
+The shape shared by all five: **the system reports success over work that did not happen.**
 When you are unsure whether a check ran, make it report UNKNOWN rather than pass. The
 existing gates already do this on purpose — the compile gate exits non-zero for "could not
 run" and never zero, and the coverage harness has an explicit UNKNOWN status — and a new
@@ -127,13 +201,18 @@ Check each of these and fix what is not true **before** Phase B:
 1. **Is `MigrationSource` wired?** If the Phase 0 grep found no callers outside
    `backend/sources/`, wire the existing `QvfSource` into the upload route and the
    session-context builder first, with the Qlik path's output byte-identical. That refactor
-   has a free correctness oracle: the golden corpus must not move.
-2. **Does the contract still claim to be a Qlik script?** `MigrationSource.script` is
-   documented as "the Qlik load script (.qvs text). Always populated." A contract that
-   hardcodes one source's format is not source-agnostic. Either the new source fills
-   `resolved_model` and the plan builder learns to read it, or you are transpiling your
-   format into Qlik script — which is a real option for a narrow case, but say so out loud
-   rather than letting the docstring imply otherwise.
+   has a free correctness oracle: the golden corpus must not move. Note that the contract
+   may have **zero** wired implementers rather than one — the incumbent adapter is unwired by
+   its own admission, and a second implementer exists labelled a spike. So "implement
+   `MigrationSource`" without also naming the route to rewire produces more dead code.
+2. **Does the contract still claim to be a Qlik script, and is it wide enough?** Two separate
+   problems. `MigrationSource.script` is documented as "the Qlik load script (.qvs text).
+   Always populated" — a contract that hardcodes one source's format is not source-agnostic.
+   And the contract is **narrower than what consumers need**: the dashboard and semantic
+   paths want visualizations, sheets, master measures, master dimensions, associations and
+   variables, and the reconciliation oracle's payload travels out-of-band through the stored
+   metadata blob because the contract has no slot for it. Widen the contract or state plainly
+   which consumers your source cannot feed.
 3. **Is the `plan` typed?** The real contract between stages 2 and 3 is an untyped
    `list[dict]` with ~40 consumers and no schema. Before a second producer exists, write
    the dataclass (or at minimum a documented key inventory derived from
@@ -165,7 +244,16 @@ one is a checklist of the extension points plus the specific hazard at each.
 Throughout, use the user's real format and target names, not the `<FMT>` / `<TARGET>`
 placeholders in the templates.
 
-Two principles carried from the existing code, both worth honouring because they were
+**Change one end at a time, and keep the other end known-good.** This is the single most
+useful sequencing rule available here, and it comes free from the fact that one finished pair
+already exists. A new source is measured by rendering it to the *incumbent* destination, whose
+gates and corpus already work; a new destination is measured by rendering the *incumbent*
+source, whose parser and fixtures already work. Change both at once and a failure has two
+possible causes with no way to separate them. If the eventual goal is a wholly new pair, land
+it as two shipped increments — new source → incumbent target, then incumbent source → new
+target — and only then run the new pair end to end.
+
+Three principles carried from the existing code, all worth honouring because they were
 learned expensively:
 
 - **Derive, don't assert.** Where the source does not state a fact (a grain, a cardinality,
@@ -175,6 +263,12 @@ learned expensively:
 - **Reuse by parameterising, never by copying.** If a canonical module almost fits, add the
   parameter. A copied module drifts within weeks: the forked copy of the generator in this
   repo has already lost its `dialect` argument entirely, so that pair cannot target anything.
+- **One translator, one secret registry.** Two rules with the same reasoning. The expression
+  translator that turns source measures into target SQL has **two** consumers — the semantic
+  layer and the dashboard generator — and its own comment says a second copy would drift; feed
+  a new target through it rather than forking it. And every prompt path runs one secret
+  scrubber, deliberately, because a weaker duplicate of those patterns already existed and was
+  deleted; a new source's credential syntax belongs in that module, not in a local copy.
 
 ## Phase C — re-earn the gates
 
@@ -195,8 +289,15 @@ Minimum bar for a new pair, all of which the ladder document spells out with com
 - distinctness proof for a new destination (it resolves to its own strategy, and no
   operation silently inherits the base class)
 - every new issue code classified, and the anti-vacuity guards still satisfied
+- **the pair is selectable by a user** — the frontend's source and target lists are a second,
+  independent definition of done, and the engine currently supports several targets nobody can
+  choose. A backend-only destination is not shipped, it is staged.
+- for each artifact family your target owes beyond model bodies, its own evidence — the gate
+  ladder does not cover them
 
-## Templates
+## Templates and scripts
+
+`scripts/discover_seams.sh` runs Phase 0 in one command; start there.
 
 `templates/` holds skeletons matched to the real contracts. They are starting points, not
 authorities — reconcile against what Phase 0 found:
@@ -213,10 +314,14 @@ authorities — reconcile against what Phase 0 found:
 
 Close with a report that a reviewer can falsify:
 
-1. **Seam map** — what Phase 0 actually found, and where it differed from this skill's notes
-2. **What was wired vs. forked** — and if anything was forked, why, and what it costs
-3. **Gate results** — each rung, its command, and its outcome; measured vs. shape-checked
-4. **The four traps** — each one addressed, with the evidence, not just asserted
-5. **Known gaps** — constructs recorded `LOST` or `UNKNOWN`, operations not executed
-   anywhere, passes made no-ops for this source. A named gap is worth more than a clean
-   summary that hides it, because the next person can act on it.
+1. **Which axis you built** — a dialect, or a platform; and which artifact families are in
+   scope. State this first, because everything below is scoped by it.
+2. **Seam map** — what Phase 0 actually found, and where it differed from this skill's notes
+3. **What was wired vs. forked** — and if anything was forked, why, and what it costs
+4. **Gate results** — each rung, its command, and its outcome; measured vs. shape-checked,
+   and explicitly which artifact families the ladder does *not* speak for
+5. **User-visible state** — is the pair selectable in the UI, or backend-only?
+6. **The five traps** — each one addressed, with the evidence, not just asserted
+7. **Known gaps** — constructs recorded `LOST` or `UNKNOWN`, operations not executed
+   anywhere, passes made no-ops for this source, families left unimplemented. A named gap is
+   worth more than a clean summary that hides it, because the next person can act on it.

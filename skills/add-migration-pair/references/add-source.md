@@ -55,6 +55,23 @@ value**, and returns each payload once. The existing router exists because the s
 was reaching the prompt twice — once escaped inside JSON, once decoded — and the parser was
 treating JSON lines as script statements.
 
+## Step 2b — secrets, before any text reaches a prompt
+
+Do this the moment the decoder produces text, not later. Source files embed connection
+strings, DSNs and inline credentials, and there is **one** scrubbing registry that runs at the
+top of every prompt-building path so no caller can forget it. A weaker duplicate of those
+patterns once existed elsewhere and was deleted for being a second place to be wrong.
+
+```bash
+rg -n "def scrub_secrets|def scan_output_leakage" backend/migration/input_guard.py
+rg -n "scrub_secrets|scan_output_leakage" --type py | grep -v "^tests/"
+```
+
+`<FMT>` will have credential syntax the incumbent patterns do not match. Add those patterns
+**to that module**, and add a test that a `<FMT>` fixture containing a credential produces no
+leak finding and no secret in the plan, the rendered output or the prompt. The incumbent has
+exactly that test, and it is what justifies having done redaction before opening up parsing.
+
 ## Step 3 — the source adapter
 
 Copy `templates/source_adapter.py` to `backend/sources/<fmt>_source.py`. It produces the
@@ -63,6 +80,19 @@ holding an already-extracted payload can adopt it for free) and a `load` factory
 
 Set the provenance fields honestly — they are diagnostics, and a wrong `source_kind` makes
 every subsequent log misleading.
+
+**The contract is narrower than its consumers.** Before you decide `<FMT>` "fits", check what
+the downstream families actually ask for. In the measured snapshot the dashboard and semantic
+paths need visualizations, sheets, master measures, master dimensions, associations and
+variables — and the variables matter more than they look, because a measure carrying an
+unresolved variable reference is *refused* rather than guessed. None of those fields are in the
+source contract; the dashboard path reads them from the stored extraction blob instead. Same
+for the reconciliation oracle payload (see Step 6b).
+
+So decide explicitly, and write it in the PR: which of those consumers can `<FMT>` feed, and
+which are out of scope for this increment? Widening the contract is the better fix, but an
+honest "this source cannot feed the dashboard path yet" is a legitimate increment. Silently
+feeding it `None` is not.
 
 Then wire the dispatch. This is the part that decides fork-or-extension:
 
@@ -152,6 +182,42 @@ harnesses.
 
 Run: `python evals/<fmt>_coverage.py`. Report the fraction captured. Do not round it up.
 
+## Step 6b — the ground-truth oracle is probably source-specific
+
+The incumbent source hands the engine a measurement of its own reloaded model — rows per
+table, distinct values per field — taken by the source system itself. That is a better oracle
+than anything re-derived from generated output, and the engine uses it for two things: checking
+built tables against real counts, and deriving **key direction** from per-table field
+uniqueness (evidence, not inference).
+
+Two facts about it that change your plan:
+
+1. **It is keyed to the incumbent's wire format** and travels **out-of-band** through the
+   stored extraction metadata, because the source contract has no slot for it. So a `<FMT>`
+   that *does* have an equivalent measurement still cannot supply it through the documented
+   contract — that is a contract change, not a config change.
+2. **`<FMT>` probably has no equivalent at all.** Say so up front rather than discovering it at
+   review.
+
+What actually degrades without it — be precise here, because overclaiming is its own failure:
+
+| Affected | How |
+|---|---|
+| Key-direction evidence | Falls back to inference; joins whose direction cannot be evidenced are marked unsafe and **dropped from generated SQL**, and metric measures spanning them are refused |
+| Row-count / distinct reconciliation | Cannot run; correctly reports "no metadata" rather than passing |
+| The expectation-derived schema file | Empty |
+| **The migration score** | **Unaffected** |
+| **The deploy gate** | **Unaffected** — it blocks on score, issues and adversarial findings only |
+
+That last row is the one to get right. Do not tell a user their `<FMT>` migrations will "score
+lower for lack of an oracle" — they will not. What they lose is *verification* and *key
+evidence*, which is worse in a quieter way, and worth stating in exactly those terms.
+
+There is one source-agnostic fallback: measure the warehouse itself once the tables exist
+(`COUNT(*)`, `COUNT(field)`, `COUNT(DISTINCT field)`). It needs a live target connection and in
+the measured snapshot is wired for one platform only — but it is the right place to point a new
+source that has no oracle of its own.
+
 ## Step 7 — corpus, baseline, tests
 
 - ≥5 cases under the corpus directory the runner can now see, each with an expectation file
@@ -165,9 +231,38 @@ Run: `python evals/<fmt>_coverage.py`. Report the fraction captured. Do not roun
 - Check whether the cross-dialect contract sweep globs for the incumbent's fixture extension;
   if so, widen it, or your cases silently fall out of that sweep.
 
-## Step 8 — report
+## Step 8 — expose it, or it is not shipped
+
+The frontend keeps its own source list, independent of anything in the backend, plus a
+source→allowed-targets map that gates which destinations appear:
+
+```bash
+rg -n "MIGRATION_PATHS|SOURCE_LABELS|DEST_DIALECT" frontend/src
+```
+
+Note the honest halfway state the convention already supports: a source whose target list is
+empty renders **disabled with a "coming soon" suffix**. If `<FMT>` parses but is not gated yet,
+that is the right way to land it — visible, unselectable, not pretending.
+
+Routes follow the house pattern: a `register_<fmt>_routes(app, ...)` function with keyword-only
+dependency injection, called from the app module. Every existing pair does this. For a source
+you will also need the upload gate opened — both the extension allowlist and any
+`endswith` check inside the multi-file branch.
+
+Persistence needs nothing: the extraction tables are JSON-blob shaped with a format tag column
+already present, and there is a real versioned migration runner if you do need a column. **Do
+not fork the database.** One existing pair ships an entire second database file with its own
+re-declared tables and no migration runner, and that is a large part of why it cannot be
+measured.
+
+## Step 9 — report
 
 Use the SKILL.md reporting structure. For a source specifically, the two numbers a reviewer
 will look for are **construct coverage** (captured / total, with LOST and UNKNOWN named) and
 **corpus mean score with the baseline diff**. Give both, and name which constructs you chose
 to declare incomplete rather than support.
+
+Then state three things a reviewer cannot infer: which downstream consumers `<FMT>` can feed
+and which it cannot (dashboard path, semantic layer, oracle), whether `<FMT>` has a
+ground-truth oracle and therefore what is verified versus merely generated, and whether a user
+can select it in the UI yet.

@@ -1,16 +1,33 @@
 # Adding a new destination `<TARGET>`
 
-Destinations split cleanly in two, and the split decides most of your work:
+## First: which axis, and which artifact families
 
-- **A SQL target** (another warehouse or dialect) reuses the whole pipeline. Work is a strategy
-  subclass, a rule table, and the branches that bypass the registry.
-- **A non-SQL target** (a semantic model, a BI artifact set, notebook code) skips the SQL
-  finalize/audit/repair pipeline entirely. Work is a prompt path, a response parser, an emitter,
-  and a *new* validation family — and this is the harder of the two, because the existing gates
-  assume SQL.
+Two independent questions, and answering only the first is how a destination ends up
+half-built. Write both answers down before Step 1.
 
-Decide which you are, in writing, before Step 1. A non-SQL target that quietly rides the SQL
-pipeline gets its output rewritten by CTE-shaped transforms.
+**Question 1 — dialect, or platform?**
+
+- **A dialect** — the engine emits SQL in the target's grammar and nothing else. The incumbent
+  default warehouse is exactly this: registered as a dialect, covered by the distinctness
+  harness, and with **no deploy route, no execution path and no dashboard emitter anywhere in
+  the repo**. Work is Steps 1–4 and 6 below.
+- **A platform** — a dialect plus connection config and auth, warehouse execution, project
+  scaffolding, a metric layer, dashboards, and its own route family. The incumbent target is
+  this, and it is roughly an order of magnitude more code. Work is everything below.
+
+**Question 2 — which of the five artifact families does `<TARGET>` owe?** Model bodies,
+project scaffolding, semantic/metric layer, dashboards, reconciliation reports. Only model
+bodies are on the main convert request; the rest are separate routes with separate notions of
+done, and **the gate ladder speaks only for model bodies.** Run section 9 of
+`scripts/discover_seams.sh` to see the current split, then list the families in scope.
+
+**Question 3 — SQL or non-SQL model bodies?**
+
+- **A SQL target** reuses the whole pipeline: finalize, audit, repair, size and reject gates.
+- **A non-SQL target** (a semantic model, a BI artifact set, notebook code) skips that pipeline
+  entirely and needs a prompt path, a response parser, an emitter and a *new* validation
+  family. This is the harder case, because the existing gates assume SQL. A non-SQL target that
+  quietly rides the SQL pipeline gets its output rewritten by CTE-shaped transforms.
 
 ---
 
@@ -206,9 +223,86 @@ semantic-layer module in the sweep if `<TARGET>` should get metrics — in the m
 is one warehouse's feature from its YAML version constant through to its DDL statement form, and
 its identifier quoting bypasses the strategy entirely.
 
-## Step 8 — report
+## Step 8 — the families beyond model bodies (platform targets only)
 
-Beyond the standard structure, a destination report must state, per strategy operation, whether
-it was **executed** against a real engine or **shape-checked**. A reviewer reading "all gates
-green" without that split cannot tell your target from a relabelled default — which is exactly
-the confusion Step 0 describes.
+Skip this entirely if `<TARGET>` is a dialect. If it is a platform, each family below is its own
+piece of work with its own notion of fidelity, and **none of them is covered by the gate
+ladder.**
+
+**Project scaffolding.** Emitters for the project file, the connection profile, the sources
+declaration and the schema file already exist — but in `backend/integrations/`, not
+`backend/migration/`, which is where people look and fail to find them. Locate them before
+writing new ones:
+
+```bash
+rg -ln "dbt_project|profiles\.yml|sources\.yml|schema\.yml" backend/
+```
+
+Expect three findings. The project builder is already parameterised at the identifier level
+(there is a quote-character argument) so it is genuinely extensible. The project *file* is not:
+its name is a literal, and the connection profile renderer is written for one platform only. And
+there are **three separate schema-file generators, only one of which has a production caller** —
+extend the wired one; do not add a fourth.
+
+**Semantic / metric layer.** One warehouse's feature end to end: a spec version constant, a
+minimum-runtime constant, a platform-specific DDL statement form, and identifier quoting that
+bypasses the dialect strategy. For `<TARGET>` this is a new renderer, not a parameter. Critically,
+it shares its **expression translator** with the dashboard path on purpose — the module says a
+second copy would drift. Route `<TARGET>` through that one translator.
+
+**Dashboards.** The largest hidden surface. In the measured snapshot the generator is bound to
+one platform's dashboard API and widget schema, sits on its own route family under that
+platform's prefix, and is **not reachable from the main convert request at all**. To produce
+dashboards for `<TARGET>` you need: a source-expression → target-query translator (reuse the
+shared one), a chart-type map, a dataset/join planner, a widget-spec emitter, a page/layout
+packer, and a create-or-update API client.
+
+Its quality story is worth copying and worth being honest about:
+
+- there is a **counted coverage summary** (`mapped` / `skipped` / `non_chart` / `filters` /
+  `pages` / `datasets`) — not a 0–1 score
+- there is a large fidelity test suite whose docstring is the de-facto spec, written case by
+  case against one real app
+- there is **no entry in `evals/` and no entry in the deploy gate**
+
+So for a dashboard family, the honest report is the counted summary plus the test suite, stated
+as such. Do not let "the gates are green" stand in for it — the gates never looked.
+
+## Step 9 — make `<TARGET>` selectable (or it is not shipped)
+
+The frontend keeps its **own** list of sources and targets, and it is not derived from the
+registry. In the measured snapshot the backend fully supports several targets that no user can
+select, which is the clearest possible proof that backend completion is not shipping.
+
+```bash
+rg -n "MIGRATION_PATHS|DEST_LABELS|DEST_DIALECT|SOURCE_LABELS" frontend/src
+rg -n "includes\(_storedDialect\)|qvf_dialect" frontend/src
+```
+
+Expect a source→allowed-targets map, label maps, a target→dialect map, a hand-written routing
+ladder rather than a table, and a separate allowlist in the client store. Note the "coming soon"
+convention: a source whose target list is empty renders disabled with that suffix — which is a
+good way to land a partially-finished pair honestly rather than hiding it.
+
+Also add the routes. The house pattern is a `register_<thing>_routes(app, ...)` function with
+keyword-only dependency injection, called from the app module; all existing pairs follow it and
+you should too. Check what the existing pairs needed:
+
+```bash
+rg -n "register_[a-z_]*routes\(" backend/app.py
+```
+
+## Step 10 — report
+
+Beyond the standard structure, a destination report must state four things a reviewer cannot
+infer:
+
+1. **Which axis** — dialect or platform — and which artifact families were in scope.
+2. **Per strategy operation**, whether it was **executed** against a real engine or
+   **shape-checked**. A reviewer reading "all gates green" without that split cannot tell your
+   target from a relabelled default — exactly the confusion Step 0 describes.
+3. **For each family beyond model bodies**, its own evidence, stated as what it is (a counted
+   coverage summary and a test suite is a legitimate answer; "the gates passed" is not, because
+   the gates do not look at those families).
+4. **Whether a user can select it.** Backend-complete and shipped are different states, and the
+   repo has live examples of the former being mistaken for the latter.

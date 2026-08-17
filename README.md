@@ -20,23 +20,55 @@ reference docs say plainly that where the repo disagrees with them, the repo win
 
 | Path | What it is |
 |---|---|
-| `SKILL.md` | Router — the five stages, Phase 0 discovery, the four silent-green traps, Phase A seam wiring, Phase B routes, Phase C gates |
+| `SKILL.md` | Router — the six stages, the dialect-vs-platform axis, the five artifact families, Phase 0 discovery, the five silent-green traps, Phase A seam wiring, Phase B routes, Phase C gates |
+| `scripts/discover_seams.sh` | Phase 0 in one command — 14 sections, each labelled with what an *empty* result means, because most findings here are absences |
 | `references/pipeline-anatomy.md` | Where the seams actually are, with re-derivation commands for every claim |
 | `references/add-source.md` | Adding a source format, step by step, with the hazard at each step |
-| `references/add-destination.md` | Adding a destination platform, SQL and non-SQL routes |
-| `references/gate-ladder.md` | The quality gates a new pair must re-earn, with commands and pass conditions |
+| `references/add-destination.md` | Adding a destination — dialect vs platform, SQL vs non-SQL, the families beyond model bodies, and the exposure layer |
+| `references/gate-ladder.md` | The gates a new pair must re-earn, **and what they do not cover** |
 | `references/counter-examples.md` | The two forks already in the repo, and why neither can be measured |
 | `templates/` | Source adapter, dialect subclass, corpus expectation file, coverage harness, PR checklist |
+
+**Two distinctions the skill leads with**, because getting either wrong is how a pair ends up
+half-built:
+
+- **A dialect is not a platform.** Snowflake is registered, strategy-backed and covered by the
+  distinctness harness — and has no deploy route, no execution path and no dashboard emitter
+  anywhere in the repo. Databricks has all three plus OAuth, scaffolding and a metric layer.
+  "Add a destination" with no axis named is not a scoped task.
+- **There are five artifact families and only one is on the main convert request.** Model bodies
+  are; project scaffolding, the semantic layer, dashboards and reconciliation reports are not.
+  So "all gates green" is a statement about model bodies only — the dashboard path is absent from
+  both `evals/` and the deploy gate, however many unit tests it carries.
 
 **Why it exists.** The engine has one finished pair (Qlik QVF → Databricks/dbt) and two forks.
 Both extension points — the source contract and the dialect registry — exist on paper, and
 neither is the seam a request actually flows through. Adding a pair before wiring the seam is
 not a shortcut; it is how the forks were created. The skill's job is to stop a third one.
 
-**Validation.** Measured against three realistic tasks (add a Tableau source, add a BigQuery
-target, audit the Cognos fork): **21/21 assertions with the skill vs 15/21 without**, at ~14%
-fewer tokens and slightly less wall-clock. The gap is concentrated where the fact to be found
-is an *absence* — you cannot grep for a gate nobody wrote.
+**Validation.** Two rounds, both with and without the skill, graded against assertions written
+before the runs finished.
+
+*Round 1* — add a Tableau source, add a BigQuery target, audit the Cognos fork:
+**21/21 with the skill vs 15/21 without**, at ~14% fewer tokens.
+
+*Round 2*, written specifically to attack the blind spots round 1 shared with the skill — scope
+Power BI as a real destination, and explain why Fabric is unselectable: **15/15 vs 12/15**, at
+~12% *more* tokens and ~33% more wall-clock. The skill now buys correctness with effort rather
+than for free, which is the honest read.
+
+The strongest single result is not the pass rate. On the Power BI task the two configurations
+gave **opposite advice**: the unskilled run listed the byte-unstable, template-copying Power BI
+emitter under "existing emitters — reuse these", while the skilled run listed the same file under
+"do not extend: byte-unstable by construction". Following the unskilled advice makes a golden
+corpus impossible for that pair, because two runs over identical input never produce identical
+bytes.
+
+Where the skill does **not** help: when the fact is discoverable by reading one module, a capable
+engineer finds it anyway. The round-2 Fabric task scored 7/7 both ways — its prompt names the
+dropdown, which makes the frontend the first place anyone looks. It is kept as a regression guard,
+not as evidence. The skill earns its keep on facts that are *absences* — a gate nobody wrote, a
+list nobody derived, a family nobody measured.
 
 ---
 
@@ -108,6 +140,18 @@ Two constraints the packagers enforce, both of which will reject an otherwise-va
 - the frontmatter `description` must be **≤ 1024 characters**
 - the frontmatter is YAML, so a bare `: ` inside an unquoted `description` breaks parsing —
   use an em dash instead of a colon
+
+## Using it
+
+Start with the discovery script — it replaces the fourteen greps that Phase 0 would otherwise
+have every engineer retype, and each section says what an empty result means:
+
+```bash
+bash skills/add-migration-pair/scripts/discover_seams.sh /path/to/qvf_decoder > seam-map.txt
+```
+
+Then read `references/pipeline-anatomy.md`, which explains what the results mean and which are
+traps, and take the route in `SKILL.md` that matches the work.
 
 ## Keeping the skill honest
 

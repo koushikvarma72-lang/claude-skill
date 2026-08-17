@@ -20,8 +20,42 @@ a snapshot.
 | Executability | `python evals/compile_gate.py` | exit 0 = every model resolved; exit 1 = something didn't; **exit 2 = could not run, never a pass** | real analyzer for one family today; other targets are shape-only and must say so |
 | Contract ↔ validator agreement | the fixture × dialect sweep test | no contract line written in a dialect its own rules reject | add your dialect/source to its loop |
 | Repair convergence | the repair-deadlock / candidate-retention tests | blocking findings jointly satisfiable; withheld findings non-blocking; a better candidate is never discarded | |
-| Reconciliation | the reconciliation tests + a live run if a warehouse is reachable | row counts exact, aggregates within tolerance; **missing measurements report `unverified`, never pass** | quoting must come from the dialect strategy |
+| Reconciliation | the reconciliation tests + a live run if a warehouse is reachable | row counts exact, aggregates within tolerance; **missing measurements report `unverified`, never pass** | quoting must come from the dialect strategy. **Not a blocking gate** — see below |
 | Input/output safety | the extraction-security and guardrail tests | secrets scrubbed on every prompt path; zero output-leak findings for values absent from the source | run this early if `<FMT>` can carry credentials |
+
+## What the ladder does NOT cover
+
+Read this before writing "all gates green" anywhere.
+
+**The deploy gate decides what "gated" means, and it is narrower than this table.** Check it
+yourself rather than assuming:
+
+```bash
+rg -n "def evaluate_gate|THRESHOLD" backend/deploy_gate.py
+```
+
+In the measured snapshot it blocks on the migration **score**, the **issue** list and
+**adversarial** findings. Everything else in this document is a check you can run, not a barrier
+that stops a bad artifact shipping.
+
+Concretely unguarded, however many tests they carry:
+
+- **Dashboards.** No entry in `evals/`, no entry in the deploy gate. What exists is a counted
+  coverage summary (`mapped` / `skipped` / `non_chart` / …) and a large fidelity test suite whose
+  docstring is the de-facto spec. Both are legitimate evidence — report them *as* that, not as a
+  gate result.
+- **The semantic / metric layer.** Emitted by a module with no production caller in the measured
+  snapshot. Check before you rely on it.
+- **Project scaffolding.** Produced by download and runner routes, outside the convert flow.
+- **The reconciliation oracle.** It returns "no metadata" as a null result and **nothing
+  consumes it** — and the expectation builder that reads it has no production caller outside one
+  platform's route module. So a missing oracle does **not** move the score and does **not** block
+  the gate. It costs you verification and key-direction evidence, which is a real cost, but
+  stating it as "the score will be lower" is wrong and a reviewer will catch it.
+
+The rule this implies: **report per artifact family, with the evidence that family actually
+has.** A single green summary spanning families the gates never looked at is the same
+silent-green shape this whole skill is about.
 
 ## What "measured" means here
 

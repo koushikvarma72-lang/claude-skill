@@ -3,8 +3,17 @@
 Copy into the PR description. Strike out what does not apply and say why; an unexplained
 blank reads as an oversight.
 
+## Scope, stated before anything else
+
+- [ ] Axis named: `<TARGET>` is a **dialect** / a **platform** (delete one)
+- [ ] Artifact families in scope: model bodies / project scaffolding / semantic layer /
+      dashboards / reconciliation (delete those out of scope, and say so in the PR)
+- [ ] Model bodies are **SQL** / **non-SQL** (delete one)
+- [ ] Increment plan: one end at a time, with the other end known-good
+
 ## Phase 0 — discovery
 
+- [ ] `bash scripts/discover_seams.sh <repo> > seam-map.txt` run, and worked from
 - [ ] Seam map re-derived against this checkout (not taken from the skill's snapshot)
 - [ ] Divergences from the skill's notes recorded in the PR
 - [ ] Source seam checked: does the source contract have callers outside its own package?
@@ -35,6 +44,8 @@ blank reads as an oversight.
 - [ ] Every guard being relied on is reachable from a live path, and no validation step
       returns "pass" from an empty/exception branch
 - [ ] No `uuid4()` or randomness in emitted artifacts — two runs over one input must diff clean
+- [ ] **5 "Gates green" scoped honestly** — checked what the deploy gate actually blocks on, and
+      reported each artifact family with its own evidence rather than one summary
 
 ## Source `<FMT>` (delete if destination-only)
 
@@ -57,6 +68,12 @@ blank reads as an oversight.
 - [ ] Coverage harness written, running the real entry point, multi-surface, with UNKNOWN
 - [ ] Drift-lock test imports the harness
 - [ ] Incumbent corpus unmoved
+- [ ] `<FMT>`'s credential syntax added to the **one** secret-scrubbing registry, with a test
+      proving no secret reaches plan, output or prompt
+- [ ] Stated which downstream consumers `<FMT>` can feed (dashboard path, semantic layer,
+      oracle) and which are out of scope for this increment
+- [ ] Ground-truth oracle: `<FMT>` has one / has none — and if none, stated correctly that this
+      costs **verification and key-direction evidence**, not score and not the gate
 
 ## Destination `<TARGET>` (delete if source-only)
 
@@ -79,6 +96,27 @@ blank reads as an oversight.
 - [ ] Customer-specific repair functions in the finalize path checked for name collisions
       with `<FMT>`'s tables
 
+### Platform targets only (delete for a dialect)
+
+- [ ] Project scaffolding: extended the **wired** schema-file generator, not a fourth copy;
+      project name and connection profile parameterised rather than forked
+- [ ] Semantic layer: new renderer, routed through the **shared** expression translator
+- [ ] Dashboards: translator (shared), chart map, join planner, spec emitter, layout packer,
+      create/update client
+- [ ] Dashboard evidence reported as what it is — counted coverage summary + fidelity suite —
+      not as a gate result
+- [ ] Connection config / auth / execution path, if the target has one
+
+## Exposure — otherwise it is staged, not shipped
+
+- [ ] Routes added via the `register_<thing>_routes(app, ...)` house pattern
+- [ ] Upload gate opened for `<FMT>` (extension allowlist **and** the multi-file branch check)
+- [ ] Frontend: source list, source→targets map, label maps, target→dialect map, routing ladder,
+      client-store allowlist
+- [ ] If the pair is deliberately incomplete, landed as **disabled with "coming soon"** rather
+      than hidden
+- [ ] No new database file — schema is blob-shaped and a versioned migration runner exists
+
 ## Gates (see gate-ladder.md for commands)
 
 - [ ] Unit suite green
@@ -94,9 +132,12 @@ blank reads as an oversight.
 
 ## Report
 
+- [ ] Axis and artifact families in scope, stated first
 - [ ] Seam map, and where it differed from the skill's notes
 - [ ] What was wired vs. forked, and the cost of any fork
-- [ ] Gate results with measured vs. shape-checked split
-- [ ] All four traps addressed **with evidence**, not asserted
+- [ ] Gate results with measured vs. shape-checked split, **and which families the ladder does
+      not speak for**
+- [ ] User-visible state: selectable, or backend-only?
+- [ ] All five traps addressed **with evidence**, not asserted
 - [ ] Known gaps named: LOST/UNKNOWN constructs, unexecuted operations, no-op'd passes,
-      anything capped or sampled
+      unimplemented families, anything capped or sampled
